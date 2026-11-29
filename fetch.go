@@ -8,17 +8,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math/rand/v2"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/zmuxio/zmux-go/shaping/bundle"
 
+	"github.com/djylb/lifecycle/backoff"
+	"github.com/djylb/lifecycle/rt"
 	"github.com/djylb/timeshim"
 )
 
@@ -74,7 +76,8 @@ type FetcherConfig struct {
 	// CacheDir holds the cached bundle; "": no cache. It is created 0700
 	// if missing.
 	CacheDir string
-	// CacheName is the cache file's name in CacheDir; "": DefaultCacheName.
+	// CacheName is a single UTF-8 file name in CacheDir. Colons and path
+	// separators are reserved. An empty name selects DefaultCacheName.
 	CacheName string
 	// Client sends the requests; nil: a client that follows no redirect.
 	Client *http.Client
@@ -85,6 +88,9 @@ type FetcherConfig struct {
 	Parse bundle.ParseOptions
 	// Clock times Run; nil: the system clock.
 	Clock timeshim.Clock
+	// Rand supplies jitter for Run. Concurrent Run calls require a source
+	// safe for concurrent use. A nil source selects rt.OSRand.
+	Rand backoff.Source
 	// Jitter is the upper bound of a random delay Run adds to each
 	// scheduled fetch, so that many fetchers do not fetch at once; 0:
 	// none.
@@ -197,8 +203,11 @@ func NewFetcher(c FetcherConfig) (*Fetcher, error) {
 	if c.CacheName == "" {
 		c.CacheName = DefaultCacheName
 	}
-	if c.CacheName != filepath.Base(c.CacheName) || c.CacheName == "." || c.CacheName == ".." {
+	if !fs.ValidPath(c.CacheName) || c.CacheName == "." || strings.ContainsAny(c.CacheName, "/\\:\x00") {
 		return nil, fmt.Errorf("%w %q is not a file name", errCacheName, c.CacheName)
+	}
+	if c.Rand == nil {
+		c.Rand = rt.OSRand{}
 	}
 	f := &Fetcher{
 		c:       c,
@@ -306,7 +315,7 @@ func (f *Fetcher) refreshLocked(ctx context.Context) (*bundle.Bundle, error) {
 		return nil, err
 	}
 	if f.cache != "" {
-		if err := writeAtomic(f.c.CacheDir, f.cache, raw); err != nil {
+		if err := f.writeCache(raw); err != nil {
 			return nil, err
 		}
 	}
@@ -367,50 +376,25 @@ func (f *Fetcher) fetch(ctx context.Context) ([]byte, error) {
 	return raw, nil
 }
 
-// writeAtomic replaces path with b: a temporary file in dir, synced, then
-// renamed over path; the file is 0600 and dir is created 0700.
-func writeAtomic(dir, path string, b []byte) (err error) {
-	if mkErr := os.MkdirAll(dir, 0o700); mkErr != nil {
-		return mkErr
+func (f *Fetcher) writeCache(raw []byte) error {
+	if err := os.MkdirAll(f.c.CacheDir, 0o700); err != nil {
+		return err
 	}
-	t, err := os.CreateTemp(dir, ".bundle-*.tmp")
+	fsys, err := rt.OpenOSFS(f.c.CacheDir)
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if err != nil {
-			_ = t.Close()
-			_ = os.Remove(t.Name())
-		}
-	}()
-	if err = t.Chmod(0o600); err != nil && runtime.GOOS != "windows" {
-		return err
-	}
-	if _, err = t.Write(b); err != nil {
-		return err
-	}
-	if err = t.Sync(); err != nil {
-		return err
-	}
-	if err = t.Close(); err != nil {
-		return err
-	}
-	if err = os.Rename(t.Name(), path); err != nil {
-		return err
-	}
-	syncDir(dir)
-	return nil
+	defer func() { _ = fsys.Close() }()
+	return publishCache(fsys, f.c.CacheName, raw)
 }
 
-// syncDir makes a rename in dir durable where the platform supports it.
-func syncDir(dir string) {
-	if runtime.GOOS == "windows" {
-		return
+func publishCache(fsys rt.FS, name string, raw []byte) error {
+	err := rt.Publish(fsys, name, bytes.NewReader(raw), 0o600)
+	if errors.Is(err, rt.ErrNotDurable) {
+		// The new bundle is already visible. Directory sync is best effort.
+		return nil
 	}
-	if d, err := os.Open(dir); err == nil { //nolint:gosec // G304 flags the caller-configured cache directory that needs syncing.
-		_ = d.Sync()
-		_ = d.Close()
-	}
+	return err
 }
 
 // Run fetches in the background until ctx ends, then returns ctx's error.
@@ -480,17 +464,12 @@ func (f *Fetcher) Run(ctx context.Context) error {
 // delay returns the wait before Run's next fetch, and false for none.
 func (f *Fetcher) delay(failures int) (time.Duration, bool) {
 	if failures > 0 {
-		d := f.c.RetryMin
-		for i := 1; i < failures && d < f.c.RetryMax; i++ {
-			d *= 2
-		}
-		d = min(d, f.c.RetryMax)
-		// Between half and all of it.
-		return d/2 + randDuration(d-d/2), true
+		retry := backoff.Config{Initial: f.c.RetryMin, Max: f.c.RetryMax, Below: true, Jitter: 0.5}
+		return retry.Delay(failures, f.c.Rand), true
 	}
 	b := f.current.Load()
 	if b == nil {
-		return randDuration(f.c.Jitter), true
+		return f.refreshJitter(), true
 	}
 	last := f.Status().LastSuccess
 	now := f.clock.Now()
@@ -512,13 +491,13 @@ func (f *Fetcher) delay(failures int) (time.Duration, bool) {
 	if !last.IsZero() && f.c.MinInterval > 0 {
 		d = max(d, last.Add(f.c.MinInterval).Sub(now))
 	}
-	return d + randDuration(f.c.Jitter), true
+	return d + f.refreshJitter(), true
 }
 
-// randDuration returns a uniform random duration in [0, d).
-func randDuration(d time.Duration) time.Duration {
-	if d <= 0 {
+// refreshJitter samples the extra wait for a scheduled fetch in [0, Jitter).
+func (f *Fetcher) refreshJitter() time.Duration {
+	if f.c.Jitter == 0 {
 		return 0
 	}
-	return rand.N(d) //nolint:gosec // G404 flags randomness used only to spread scheduled fetches and retries.
+	return time.Duration(f.c.Rand.Int64N(int64(f.c.Jitter)))
 }

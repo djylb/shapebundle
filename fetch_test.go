@@ -186,6 +186,8 @@ func TestFetcherConfig(t *testing.T) {
 		{URL: "http://x", Jitter: -1},
 		{URL: "http://x", RetryMin: time.Hour, RetryMax: time.Minute},
 		{URL: "http://x", CacheName: "../x"},
+		{URL: "http://x", CacheName: "a:b"},
+		{URL: "http://x", CacheName: `a\b`},
 	}
 	for i, c := range bad {
 		if _, err := NewFetcher(c); err == nil {
