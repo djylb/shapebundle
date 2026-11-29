@@ -23,7 +23,7 @@ const exampleBundle = `{"generated_at":"2026-01-01T00:00:00Z","next_change":null
 	`"default":[{"machines":[{"start":0,"states":[{"record":{"pad":32}}]}]}]}}`
 
 // Fetch a signed bundle from an HTTP endpoint, then build the profile that
-// supplies the shaper factory for a zmux session. The endpoint is a local
+// supplies the policy for a zmux client session. The endpoint is a local
 // test server, so the example needs no network.
 func ExampleFetcher() {
 	pub, priv, err := ed25519.GenerateKey(nil)
@@ -66,8 +66,8 @@ func ExampleFetcher() {
 		fmt.Println(err)
 		return
 	}
-	// Pass p.Factory() as the shaper factory of the session configuration.
-	fmt.Println(p.Factory() != nil, p.Entry(zmux.CarrierWebSocket) != nil)
+	cfg := zmux.Config{Shaping: p.Policy(zmux.RoleClient)}
+	fmt.Println(cfg.Shaping.Factory != nil, p.Entry(zmux.CarrierWebSocket) != nil)
 	// Output:
 	// 2026-01-01
 	// true true

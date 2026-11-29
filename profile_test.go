@@ -3,12 +3,12 @@ package shapebundle
 import (
 	"sync"
 	"testing"
-
-	"github.com/zmuxio/zmux-go/shaping/bundle"
+	"time"
 
 	"github.com/zmuxio/zmux-go"
 	"github.com/zmuxio/zmux-go/carrier"
 	"github.com/zmuxio/zmux-go/shaping"
+	"github.com/zmuxio/zmux-go/shaping/bundle"
 )
 
 func mustParse(t testing.TB, s string) *bundle.Bundle {
@@ -26,6 +26,7 @@ func TestProfileSingle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	policy := p.Policy(zmux.RoleClient)
 	for _, c := range []struct {
 		k      zmux.CarrierKind
 		shaped bool
@@ -36,18 +37,24 @@ func TestProfileSingle(t *testing.T) {
 		{k: zmux.CarrierHTTP3, shaped: true},
 		{k: 0, shaped: true},
 	} {
-		if got := p.Shaper(zmux.ShapedPipe{PipeID: 1, Carrier: c.k}) != nil; got != c.shaped {
+		if got := policy.Factory(zmux.ShapedPipe{PipeID: 1, Carrier: c.k}) != nil; got != c.shaped {
 			t.Errorf("kind %d: shaped %v", c.k, got)
 		}
 		if p.Entry(c.k) != b.Entry(c.k) {
 			t.Errorf("kind %d: entry differs from the bundle's", c.k)
 		}
 	}
-	if f := p.Budget(zmux.CarrierWebSocket); f == nil || f().Wire == nil || *f().Wire != (shaping.Account{Ceiling: 2000, Initial: 1000, PerMB: 100000}) {
-		t.Errorf("websocket budget")
-	}
-	if p.Budget(zmux.CarrierQUIC) != nil {
-		t.Error("quic has no budget")
+	for role, want := range map[zmux.Role]shaping.Account{
+		zmux.RoleClient: {Ceiling: 2000, Initial: 1000, PerMB: 100000},
+		zmux.RoleServer: {},
+	} {
+		draw := p.Policy(role).Budget
+		if draw == nil {
+			t.Fatalf("role %v has no budget", role)
+		}
+		if got := draw().Wire; got == nil || *got != want {
+			t.Errorf("role %v wire account = %+v, want %+v", role, got, want)
+		}
 	}
 	pp := p.ConnectionPolicy(zmux.CarrierWebSocket)
 	if pp == nil {
@@ -66,11 +73,8 @@ func TestProfileSingle(t *testing.T) {
 	if p.Factory()(zmux.ShapedPipe{Carrier: zmux.CarrierSplit}) != nil {
 		t.Error("Factory")
 	}
-	if pol := p.Policy(zmux.CarrierWebSocket); pol.Factory == nil || pol.Handshake == nil || pol.Budget == nil {
-		t.Errorf("policy %+v", pol)
-	}
-	if pol := p.Policy(zmux.CarrierQUIC); pol.Budget != nil {
-		t.Error("quic policy has a budget")
+	if p.Policy(zmux.RoleAuto) != nil || p.Policy(0) != nil {
+		t.Error("policy requires a resolved role")
 	}
 	// A raw carrier has no entry of its own: it takes the default one.
 	if p.Shaper(zmux.ShapedPipe{Carrier: zmux.CarrierKind(8)}) == nil {
@@ -86,7 +90,7 @@ func TestProfileHandshake(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := p.Handshake()
+	h := p.Policy(zmux.RoleServer).Handshake
 	for kind, want := range map[string]int{"websocket": 7, "quic": 5, "": 5} {
 		var u shaping.UnitPlan
 		h(&shaping.HandshakeView{Kind: kind, Handshake: "establish", Message: "hello"}, &u)
@@ -97,7 +101,7 @@ func TestProfileHandshake(t *testing.T) {
 }
 
 func TestProfileOrder(t *testing.T) {
-	local := mustParse(t, `{"generated_at":"2026-01-01T00:00:00Z","kinds":{"default":[{"budget":{"wire":{"ceiling":1,"initial":1}}}]}}`)
+	local := mustParse(t, `{"session_budget":{"down":{"wire":{"ceiling":1}}},"kinds":{"default":[{}]}}`)
 	remote := mustParse(t, bundleJSON(""))
 	byLayer, _ := NewProfile(ProfileOptions{Order: ByLayer}, nil, local, remote)
 	byKind, _ := NewProfile(ProfileOptions{Order: ByKind}, local, remote)
@@ -108,9 +112,67 @@ func TestProfileOrder(t *testing.T) {
 	if byKind.Entry(zmux.CarrierWebSocket) != remote.Entry(zmux.CarrierWebSocket) || byKind.Entry(zmux.CarrierHTTP3) != ld {
 		t.Error("ByKind: a listed kind wins over a default")
 	}
+	for _, p := range []*Profile{byLayer, byKind} {
+		for role, want := range map[zmux.Role]uint64{zmux.RoleClient: 2000, zmux.RoleServer: 1} {
+			draw := p.Policy(role).Budget
+			if draw == nil {
+				t.Fatalf("role %v has no budget", role)
+			}
+			if got := draw().Wire; got == nil || got.Ceiling != want {
+				t.Errorf("role %v wire account = %+v, want ceiling %d", role, got, want)
+			}
+		}
+	}
 	empty, _ := NewProfile(ProfileOptions{})
 	if empty.Shaper(zmux.ShapedPipe{}) != nil || empty.Entry(zmux.CarrierQUIC) != nil {
 		t.Error("empty profile")
+	}
+	if empty.Policy(zmux.RoleClient).Budget != nil || empty.Policy(zmux.RoleServer).Budget != nil {
+		t.Error("empty profile has a budget")
+	}
+}
+
+func TestProfileDirectionBudget(t *testing.T) {
+	p, err := NewProfile(ProfileOptions{}, mustParse(t, `{"session_budget":{"down":{"no_injection":true}},"kinds":{"default":[{}]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Policy(zmux.RoleClient).Budget != nil {
+		t.Error("missing up budget took the down budget")
+	}
+	if draw := p.Policy(zmux.RoleServer).Budget; draw == nil || !draw().NoInjection {
+		t.Error("missing down budget")
+	}
+}
+
+func TestProfileRateCertificate(t *testing.T) {
+	const rate = `{"machines":[{"start":0,"states":[{"enter":[{"op":"rate","rate":4080000,"burst":64}]}]}]}`
+	b := mustParse(t, `{"kinds":{"default":[{}],"quic":[`+rate+`]}}`)
+	p, err := NewProfile(ProfileOptions{}, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range []zmux.Role{zmux.RoleClient, zmux.RoleServer} {
+		draw := p.Policy(role).Budget
+		if draw == nil {
+			t.Fatalf("missing rate certificate for role %v", role)
+		}
+		if got := draw(); got.MinGateRate != 4080000 || got.RequiredGateWait != 2*time.Millisecond {
+			t.Errorf("role %v certificate = %+v", role, got)
+		}
+	}
+	// A higher layer supplies the up budget. Only ByKind imports the QUIC
+	// machine from the lower layer, which the higher budget does not certify.
+	local := mustParse(t, `{"session_budget":{"up":{"no_injection":true}},"kinds":{"default":[{}]}}`)
+	if _, err := NewProfile(ProfileOptions{Order: ByKind}, local, b); err == nil {
+		t.Fatal("accepted an up budget without the selected QUIC rate certificate")
+	}
+	if _, err := NewProfile(ProfileOptions{Order: ByLayer}, local, b); err != nil {
+		t.Fatalf("unused QUIC entry: %v", err)
+	}
+	covered := mustParse(t, `{"kinds":{"default":[`+rate+`]}}`)
+	if _, err := NewProfile(ProfileOptions{Order: ByKind}, covered, b); err != nil {
+		t.Fatalf("budget covers the selected QUIC rate: %v", err)
 	}
 }
 

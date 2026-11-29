@@ -1,6 +1,7 @@
 package shapebundle
 
 import (
+	"fmt"
 	"math/rand/v2"
 	"sync"
 	"sync/atomic"
@@ -31,7 +32,7 @@ const (
 type ProfileOptions struct {
 	// Order resolves kinds over the bundles.
 	Order Order
-	// NewSource is machine.Options.NewSource of every candidate.
+	// NewSource is machine.Options.NewSource for candidates and direction budgets.
 	NewSource func() rand.Source
 }
 
@@ -39,7 +40,7 @@ type ProfileOptions struct {
 // bundles, with the shapers of each entry made. It is immutable and safe
 // for concurrent use.
 type Profile struct {
-	o        ProfileOptions
+	up, down func() shaping.Budget
 	entries  [256]*bundle.Entry
 	compiled [256]*machine.Compiled
 	policies [256]*zmux.ShapingPolicy
@@ -47,9 +48,11 @@ type Profile struct {
 
 // NewProfile resolves every carrier kind over layers, the first taking
 // precedence (nil layers are skipped), and compiles the candidate of each entry
-// once, with a source of its own.
+// once, with a source of its own. If a rate-limited entry comes from a
+// different layer, each direction's budget must certify that entry as well.
 func NewProfile(o ProfileOptions, layers ...*bundle.Bundle) (*Profile, error) {
-	p := &Profile{o: o}
+	p := &Profile{}
+	opts := machine.Options{NewSource: o.NewSource}
 	for i := range p.entries {
 		p.entries[i] = resolve(o.Order, layers, zmux.CarrierKind(i))
 	}
@@ -60,13 +63,53 @@ func NewProfile(o ProfileOptions, layers ...*bundle.Bundle) (*Profile, error) {
 		}
 		c, ok := made[e]
 		if !ok {
-			c = e.Candidate.Compile(machine.Options{NewSource: o.NewSource})
+			c = e.Candidate.Compile(opts)
 			made[e] = c
 		}
 		p.compiled[i] = c
 		p.policies[i] = c.Policy()
 	}
+	var err error
+	p.up, err = p.directionBudget(layers, "up", opts)
+	if err != nil {
+		return nil, err
+	}
+	p.down, err = p.directionBudget(layers, "down", opts)
+	if err != nil {
+		return nil, err
+	}
 	return p, nil
+}
+
+func (p *Profile) directionBudget(layers []*bundle.Bundle, dir string, opts machine.Options) (func() shaping.Budget, error) {
+	for _, b := range layers {
+		if b == nil {
+			continue
+		}
+		draw := b.DirectionBudget(dir, opts)
+		if draw == nil {
+			continue
+		}
+		var certificate *shaping.Budget
+		for i, policy := range p.policies {
+			k := zmux.CarrierKind(i)
+			if policy == nil || policy.Budget == nil || p.entries[i] == b.Entry(k) {
+				continue
+			}
+			if certificate == nil {
+				// The certificate is constant. Inspect it with a separate source
+				// so validation never consumes a session's first wire account draw.
+				v := b.DirectionBudget(dir, machine.Options{})()
+				certificate = &v
+			}
+			gate := policy.Budget()
+			if certificate.MinGateRate == 0 || certificate.MinGateRate > gate.MinGateRate || certificate.RequiredGateWait < gate.RequiredGateWait {
+				return nil, fmt.Errorf("shapebundle: %s budget does not certify the rate for carrier %s", dir, bundle.KindName(k))
+			}
+		}
+		return draw, nil
+	}
+	return nil, nil
 }
 
 func resolveDefault(layers []*bundle.Bundle) *bundle.Entry {
@@ -112,21 +155,21 @@ func (p *Profile) Shaper(sp zmux.ShapedPipe) shaping.Shaper {
 // zmux.ShapingPolicy's Factory.
 func (p *Profile) Factory() zmux.ShaperFactory { return p.Shaper }
 
-// Budget returns the budget function resolved for k; nil when its entry has
-// no budget.
-func (p *Profile) Budget(k zmux.CarrierKind) func() shaping.Budget {
-	if c := p.policies[k]; c != nil {
-		return c.Budget
+// Policy returns the local sending policy for zmux.Config.Shaping or
+// Conn.SetShaper. Each pipe uses its carrier's Shaper and handshakes use
+// Handshake. The first layer with a direction budget supplies it: up for
+// RoleClient and down for RoleServer. An unresolved or invalid role returns nil.
+func (p *Profile) Policy(role zmux.Role) *zmux.ShapingPolicy {
+	var budget func() shaping.Budget
+	switch role {
+	case zmux.RoleClient:
+		budget = p.up
+	case zmux.RoleServer:
+		budget = p.down
+	default:
+		return nil
 	}
-	return nil
-}
-
-// Policy returns the shaping policy of a session that starts on a carrier of
-// kind boot, for zmux.Config.Shaping or Conn.SetShaper: each pipe shaped by
-// the entry of its own kind, handshakes by Handshake, the direction budget
-// that of boot's entry.
-func (p *Profile) Policy(boot zmux.CarrierKind) *zmux.ShapingPolicy {
-	return &zmux.ShapingPolicy{Factory: p.Shaper, Handshake: p.Handshake(), Budget: p.Budget(boot)}
+	return &zmux.ShapingPolicy{Factory: p.Shaper, Handshake: p.Handshake(), Budget: budget}
 }
 
 // Handshake returns the handshake shaper of the Profile, for
@@ -192,9 +235,9 @@ func (s *Switch) Load() *Profile { return s.p.Load() }
 // Factory returns a zmux.ShaperFactory that shapes each pipe by the
 // Profile current when the pipe's first record is made. A pipe keeps its
 // Shaper when the Profile is replaced later: to move the pipes of an open
-// session over, call its SetShaper again after Store (zmux then makes a new
-// Shaper for each pipe at its next record), with the new Profile's budget; the
-// session's account carries over.
+// session over, call SetShaper with the new Profile's Policy for the session's
+// local role after Store. Each pipe gets a new Shaper at its next record and
+// the session's account carries over.
 func (s *Switch) Factory() zmux.ShaperFactory {
 	return func(sp zmux.ShapedPipe) shaping.Shaper {
 		if p := s.p.Load(); p != nil {

@@ -23,11 +23,11 @@ func bundleJSON(next string) string {
 	if next != "" {
 		n = `"` + next + `"`
 	}
-	return fmt.Sprintf(`{"generated_at":"2026-01-01T00:00:00Z","next_change":%s,"kinds":{`+
-		`"websocket":[{"machines":%s,"budget":%s,"pool":%s}],`+
+	return fmt.Sprintf(`{"generated_at":"2026-01-01T00:00:00Z","next_change":%s,"session_budget":{"up":%s,"down":{"wire":{"ceiling":0}}},"kinds":{`+
+		`"websocket":[{"machines":%s,"pool":%s}],`+
 		`"quic":[{"machines":%s}],`+
 		`"split":[{}],`+
-		`"default":[{"machines":%s,"budget":{"wire":{"ceiling":0}}}]}}`, n, defA, session, pool, defB, defB)
+		`"default":[{"machines":%s}]}}`, n, session, defA, pool, defB, defB)
 }
 
 // TestMain fails the run if a goroutine of this package outlives the
