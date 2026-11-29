@@ -48,7 +48,7 @@ func TestProfileSingle(t *testing.T) {
 		zmux.RoleClient: {Ceiling: 2000, Initial: 1000, PerMB: 100000},
 		zmux.RoleServer: {},
 	} {
-		draw := p.Policy(role).Budget
+		draw := p.Policy(role).DirectionBudget(role)
 		if draw == nil {
 			t.Fatalf("role %v has no budget", role)
 		}
@@ -114,7 +114,7 @@ func TestProfileOrder(t *testing.T) {
 	}
 	for _, p := range []*Profile{byLayer, byKind} {
 		for role, want := range map[zmux.Role]uint64{zmux.RoleClient: 2000, zmux.RoleServer: 1} {
-			draw := p.Policy(role).Budget
+			draw := p.Policy(role).DirectionBudget(role)
 			if draw == nil {
 				t.Fatalf("role %v has no budget", role)
 			}
@@ -127,7 +127,7 @@ func TestProfileOrder(t *testing.T) {
 	if empty.Shaper(zmux.ShapedPipe{}) != nil || empty.Entry(zmux.CarrierQUIC) != nil {
 		t.Error("empty profile")
 	}
-	if empty.Policy(zmux.RoleClient).Budget != nil || empty.Policy(zmux.RoleServer).Budget != nil {
+	if empty.Policy(zmux.RoleClient).DirectionBudget(zmux.RoleClient) != nil || empty.Policy(zmux.RoleServer).DirectionBudget(zmux.RoleServer) != nil {
 		t.Error("empty profile has a budget")
 	}
 }
@@ -137,11 +137,38 @@ func TestProfileDirectionBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Policy(zmux.RoleClient).Budget != nil {
+	if p.Policy(zmux.RoleClient).DirectionBudget(zmux.RoleClient) != nil {
 		t.Error("missing up budget took the down budget")
 	}
-	if draw := p.Policy(zmux.RoleServer).Budget; draw == nil || !draw().NoInjection {
+	if draw := p.Policy(zmux.RoleServer).DirectionBudget(zmux.RoleServer); draw == nil || !draw().NoInjection {
 		t.Error("missing down budget")
+	}
+	// Budget stays nil so it never overrides zmux-go's per-role selection.
+	if p.Policy(zmux.RoleServer).Budget != nil {
+		t.Error("Policy set Budget; it must leave the per-role DirectionBudget in charge")
+	}
+}
+
+// TestProfilePolicyDirectionByRole checks a client installs the up budget and a
+// server the down budget from the same profile, via DirectionBudget.
+func TestProfilePolicyDirectionByRole(t *testing.T) {
+	p, err := NewProfile(ProfileOptions{}, mustParse(t,
+		`{"session_budget":{"up":{"wire":{"ceiling":11}},"down":{"wire":{"ceiling":22}}},"kinds":{"default":[{}]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for role, want := range map[zmux.Role]uint64{zmux.RoleClient: 11, zmux.RoleServer: 22} {
+		pol := p.Policy(role)
+		if pol.Budget != nil {
+			t.Fatalf("role %v: Policy set Budget", role)
+		}
+		draw := pol.DirectionBudget(role)
+		if draw == nil {
+			t.Fatalf("role %v: no direction budget", role)
+		}
+		if got := draw().Wire; got == nil || got.Ceiling != want {
+			t.Errorf("role %v wire account = %+v, want ceiling %d", role, got, want)
+		}
 	}
 }
 
@@ -153,7 +180,7 @@ func TestProfileRateCertificate(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, role := range []zmux.Role{zmux.RoleClient, zmux.RoleServer} {
-		draw := p.Policy(role).Budget
+		draw := p.Policy(role).DirectionBudget(role)
 		if draw == nil {
 			t.Fatalf("missing rate certificate for role %v", role)
 		}

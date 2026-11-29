@@ -40,10 +40,11 @@ type ProfileOptions struct {
 // bundles, with the shapers of each entry made. It is immutable and safe
 // for concurrent use.
 type Profile struct {
-	up, down func() shaping.Budget
-	entries  [256]*bundle.Entry
-	compiled [256]*machine.Compiled
-	policies [256]*zmux.ShapingPolicy
+	up, down  func() shaping.Budget
+	direction func(zmux.Role) func() shaping.Budget
+	entries   [256]*bundle.Entry
+	compiled  [256]*machine.Compiled
+	policies  [256]*zmux.ShapingPolicy
 }
 
 // NewProfile resolves every carrier kind over layers, the first taking
@@ -77,6 +78,17 @@ func NewProfile(o ProfileOptions, layers ...*bundle.Bundle) (*Profile, error) {
 	p.down, err = p.directionBudget(layers, "down", opts)
 	if err != nil {
 		return nil, err
+	}
+	// A session takes the budget of the direction its role sends; zmux-go
+	// draws it by role from DirectionBudget when ShapingPolicy.Budget is nil.
+	p.direction = func(r zmux.Role) func() shaping.Budget {
+		switch r {
+		case zmux.RoleClient:
+			return p.up
+		case zmux.RoleServer:
+			return p.down
+		}
+		return nil
 	}
 	return p, nil
 }
@@ -157,19 +169,18 @@ func (p *Profile) Factory() zmux.ShaperFactory { return p.Shaper }
 
 // Policy returns the local sending policy for zmux.Config.Shaping or
 // Conn.SetShaper. Each pipe uses its carrier's Shaper and handshakes use
-// Handshake. The first layer with a direction budget supplies it: up for
-// RoleClient and down for RoleServer. An unresolved or invalid role returns nil.
+// Handshake. The session budget is left to zmux-go: DirectionBudget gives the
+// budget of the direction a role sends (up for RoleClient, down for
+// RoleServer), each resolved from the first layer carrying that direction. The
+// policy sets no Budget, so it never overrides that per-role selection. An
+// unresolved or invalid role returns nil.
 func (p *Profile) Policy(role zmux.Role) *zmux.ShapingPolicy {
-	var budget func() shaping.Budget
 	switch role {
-	case zmux.RoleClient:
-		budget = p.up
-	case zmux.RoleServer:
-		budget = p.down
+	case zmux.RoleClient, zmux.RoleServer:
 	default:
 		return nil
 	}
-	return &zmux.ShapingPolicy{Factory: p.Shaper, Handshake: p.Handshake(), Budget: budget}
+	return &zmux.ShapingPolicy{Factory: p.Shaper, Handshake: p.Handshake(), DirectionBudget: p.direction}
 }
 
 // Handshake returns the handshake shaper of the Profile, for
