@@ -27,6 +27,9 @@ func TestProfileSingle(t *testing.T) {
 		t.Fatal(err)
 	}
 	policy := p.Policy(zmux.RoleClient)
+	if policy == nil {
+		t.Fatal("nil policy for client role")
+	}
 	for _, c := range []struct {
 		k      zmux.CarrierKind
 		shaped bool
@@ -90,7 +93,11 @@ func TestProfileHandshake(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := p.Policy(zmux.RoleServer).Handshake
+	pol := p.Policy(zmux.RoleServer)
+	if pol == nil {
+		t.Fatal("nil policy for server role")
+	}
+	h := pol.Handshake
 	for kind, want := range map[string]int{"websocket": 7, "quic": 5, "": 5} {
 		var u shaping.UnitPlan
 		h(&shaping.HandshakeView{Kind: kind, Handshake: "establish", Message: "hello"}, &u)
@@ -137,14 +144,19 @@ func TestProfileDirectionBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Policy(zmux.RoleClient).DirectionBudget(zmux.RoleClient) != nil {
+	up := p.Policy(zmux.RoleClient)
+	down := p.Policy(zmux.RoleServer)
+	if up == nil || down == nil {
+		t.Fatal("nil policy for a valid role")
+	}
+	if up.DirectionBudget(zmux.RoleClient) != nil {
 		t.Error("missing up budget took the down budget")
 	}
-	if draw := p.Policy(zmux.RoleServer).DirectionBudget(zmux.RoleServer); draw == nil || !draw().NoInjection {
+	if draw := down.DirectionBudget(zmux.RoleServer); draw == nil || !draw().NoInjection {
 		t.Error("missing down budget")
 	}
 	// Budget stays nil so it never overrides zmux-go's per-role selection.
-	if p.Policy(zmux.RoleServer).Budget != nil {
+	if down.Budget != nil {
 		t.Error("Policy set Budget; it must leave the per-role DirectionBudget in charge")
 	}
 }
@@ -159,6 +171,9 @@ func TestProfilePolicyDirectionByRole(t *testing.T) {
 	}
 	for role, want := range map[zmux.Role]uint64{zmux.RoleClient: 11, zmux.RoleServer: 22} {
 		pol := p.Policy(role)
+		if pol == nil {
+			t.Fatalf("role %v: nil policy", role)
+		}
 		if pol.Budget != nil {
 			t.Fatalf("role %v: Policy set Budget", role)
 		}

@@ -87,8 +87,9 @@ func NewProfile(o ProfileOptions, layers ...*bundle.Bundle) (*Profile, error) {
 			return p.up
 		case zmux.RoleServer:
 			return p.down
+		default:
+			return nil
 		}
-		return nil
 	}
 	return p, nil
 }
