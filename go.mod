@@ -3,9 +3,9 @@ module github.com/djylb/shapebundle
 go 1.27
 
 require (
-	github.com/djylb/lifecycle v0.0.0-20261129025253-384711f57b41
+	github.com/djylb/lifecycle v0.0.0-20261129135747-b5e08c334767
 	github.com/djylb/timeshim v0.0.0-20261129010139-fb420a78a208
-	github.com/zmuxio/zmux-go v1.6.4-0.20261129011123-ae4cb23c8581
+	github.com/zmuxio/zmux-go v1.6.4
 )
 
-require github.com/djylb/netx v0.0.0-20261128125011-ebb3cf26ab7e // indirect
+require github.com/djylb/netx v0.0.0-20261129135958-56ad94a089e3 // indirect
