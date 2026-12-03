@@ -1,8 +1,8 @@
 package shapebundle
 
 import (
+	"errors"
 	"fmt"
-	"math/rand/v2"
 	"sync"
 	"sync/atomic"
 
@@ -12,6 +12,8 @@ import (
 	"github.com/zmuxio/zmux-go/shaping/bundle"
 	"github.com/zmuxio/zmux-go/shaping/machine"
 )
+
+var errUncertifiedBudget = errors.New("budget does not certify the rate")
 
 // Order is how a Profile resolves a carrier kind over several bundles,
 // the first bundle given taking precedence.
@@ -33,7 +35,8 @@ type ProfileOptions struct {
 	// Order resolves kinds over the bundles.
 	Order Order
 	// NewSource is machine.Options.NewSource for candidates and direction budgets.
-	NewSource func() rand.Source
+	// Use machine.ValueSource to wrap a rand.PCG or rand.ChaCha8 generator.
+	NewSource func() machine.Source
 }
 
 // Profile is the entry of each carrier kind, resolved over one or more
@@ -117,12 +120,12 @@ func (p *Profile) directionBudget(layers []*bundle.Bundle, dir string, opts mach
 			}
 			gate := policy.Budget()
 			if certificate.MinGateRate == 0 || certificate.MinGateRate > gate.MinGateRate || certificate.RequiredGateWait < gate.RequiredGateWait {
-				return nil, fmt.Errorf("shapebundle: %s budget does not certify the rate for carrier %s", dir, bundle.KindName(k))
+				return nil, fmt.Errorf("shapebundle: %s %w for carrier %s", dir, errUncertifiedBudget, bundle.KindName(k))
 			}
 		}
 		return draw, nil
 	}
-	return nil, nil
+	return nil, nil //nolint:nilnil // No selected bundle provides a budget in this direction.
 }
 
 func resolveDefault(layers []*bundle.Bundle) *bundle.Entry {
