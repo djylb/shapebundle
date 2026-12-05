@@ -8,4 +8,4 @@ require (
 	github.com/zmuxio/zmux-go v1.6.8
 )
 
-require github.com/djylb/netx v0.0.0-20261205173827-7f0cc2e11cab // indirect
+require github.com/djylb/netx v0.0.0-20261205231126-5f374556b2b9 // indirect
