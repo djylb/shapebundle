@@ -114,7 +114,7 @@ func (p *Profile) directionBudget(layers []*bundle.Bundle, dir string, opts mach
 			}
 			if certificate == nil {
 				// The certificate is constant. Inspect it with a separate source
-				// so validation never consumes a session's first wire account draw.
+				// so validation never consumes a session's first budget draw.
 				v := b.DirectionBudget(dir, machine.Options{})()
 				certificate = &v
 			}

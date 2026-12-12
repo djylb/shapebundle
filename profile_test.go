@@ -47,16 +47,24 @@ func TestProfileSingle(t *testing.T) {
 			t.Errorf("kind %d: entry differs from the bundle's", c.k)
 		}
 	}
-	for role, want := range map[zmux.Role]shaping.Account{
-		zmux.RoleClient: {Ceiling: 2000, Initial: 1000, PerMB: 100000},
-		zmux.RoleServer: {},
+	for role, want := range map[zmux.Role]struct {
+		cover    *shaping.Account
+		floorOut uint64
+	}{
+		zmux.RoleClient: {cover: &shaping.Account{Ceiling: 2000, Initial: 1000, PerMB: 100000}},
+		zmux.RoleServer: {floorOut: 540},
 	} {
 		draw := p.Policy(role).DirectionBudget(role)
 		if draw == nil {
 			t.Fatalf("role %v has no budget", role)
 		}
-		if got := draw().Wire; got == nil || *got != want {
-			t.Errorf("role %v wire account = %+v, want %+v", role, got, want)
+		got := draw()
+		cover, ok := got.Accounts["cover"]
+		if want.cover == nil && ok || want.cover != nil && (!ok || cover != *want.cover) {
+			t.Errorf("role %v cover account = %+v (present %v), want %+v", role, cover, ok, want.cover)
+		}
+		if ongoing := got.Accounts["ongoing"]; ongoing.Kind != shaping.KindWindow || ongoing.FloorBytes != want.floorOut {
+			t.Errorf("role %v ongoing account = %+v, want floor %d", role, ongoing, want.floorOut)
 		}
 	}
 	pp := p.ConnectionPolicy(zmux.CarrierWebSocket)
@@ -108,7 +116,7 @@ func TestProfileHandshake(t *testing.T) {
 }
 
 func TestProfileOrder(t *testing.T) {
-	local := mustParse(t, `{"session_budget":{"down":{"wire":{"ceiling":1}}},"kinds":{"default":[{}]}}`)
+	local := mustParse(t, `{"session_budget":{"down":`+coverBudget(1)+`},"kinds":{"default":[{}]}}`)
 	remote := mustParse(t, bundleJSON(""))
 	byLayer, _ := NewProfile(ProfileOptions{Order: ByLayer}, nil, local, remote)
 	byKind, _ := NewProfile(ProfileOptions{Order: ByKind}, local, remote)
@@ -125,8 +133,8 @@ func TestProfileOrder(t *testing.T) {
 			if draw == nil {
 				t.Fatalf("role %v has no budget", role)
 			}
-			if got := draw().Wire; got == nil || got.Ceiling != want {
-				t.Errorf("role %v wire account = %+v, want ceiling %d", role, got, want)
+			if got, ok := draw().Accounts["cover"]; !ok || got.Ceiling != want {
+				t.Errorf("role %v cover account = %+v, want ceiling %d", role, got, want)
 			}
 		}
 	}
@@ -140,7 +148,7 @@ func TestProfileOrder(t *testing.T) {
 }
 
 func TestProfileDirectionBudget(t *testing.T) {
-	p, err := NewProfile(ProfileOptions{}, mustParse(t, `{"session_budget":{"down":{"no_injection":true}},"kinds":{"default":[{}]}}`))
+	p, err := NewProfile(ProfileOptions{}, mustParse(t, `{"session_budget":{"down":`+noInjection+`},"kinds":{"default":[{}]}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +173,7 @@ func TestProfileDirectionBudget(t *testing.T) {
 // server the down budget from the same profile, via DirectionBudget.
 func TestProfilePolicyDirectionByRole(t *testing.T) {
 	p, err := NewProfile(ProfileOptions{}, mustParse(t,
-		`{"session_budget":{"up":{"wire":{"ceiling":11}},"down":{"wire":{"ceiling":22}}},"kinds":{"default":[{}]}}`))
+		`{"session_budget":{"up":`+coverBudget(11)+`,"down":`+coverBudget(22)+`},"kinds":{"default":[{}]}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,8 +189,8 @@ func TestProfilePolicyDirectionByRole(t *testing.T) {
 		if draw == nil {
 			t.Fatalf("role %v: no direction budget", role)
 		}
-		if got := draw().Wire; got == nil || got.Ceiling != want {
-			t.Errorf("role %v wire account = %+v, want ceiling %d", role, got, want)
+		if got, ok := draw().Accounts["cover"]; !ok || got.Ceiling != want {
+			t.Errorf("role %v cover account = %+v, want ceiling %d", role, got, want)
 		}
 	}
 }
@@ -205,7 +213,7 @@ func TestProfileRateCertificate(t *testing.T) {
 	}
 	// A higher layer supplies the up budget. Only ByKind imports the QUIC
 	// machine from the lower layer, which the higher budget does not certify.
-	local := mustParse(t, `{"session_budget":{"up":{"no_injection":true}},"kinds":{"default":[{}]}}`)
+	local := mustParse(t, `{"session_budget":{"up":`+noInjection+`},"kinds":{"default":[{}]}}`)
 	if _, err := NewProfile(ProfileOptions{Order: ByKind}, local, b); err == nil {
 		t.Fatal("accepted an up budget without the selected QUIC rate certificate")
 	}

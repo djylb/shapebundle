@@ -13,21 +13,38 @@ import (
 const (
 	defA    = `[{"start":0,"states":[{"record":{"pad":32}}]}]`
 	defB    = `[{"start":0,"states":[{"record":{"pad":{"t":[[1,0,64]]}}}]}]`
-	session = `{"wire":{"ceiling":2000,"initial":1000,"per_mb":100000},"profile":{"extra_bytes_ppm":50000,"floor_bytes":0,"window_seconds":10,"max_added_delay":5000}}`
-	pool    = `{"count":2,"dial_after":[1000000,5000000],"dial_jitter":100000,` +
+	session = `{"max_added_delay":5000,"accounts":{` +
+		`"ongoing":{"scope":"direction","kind":"window","window_seconds":10,"extra_bytes_ppm":50000,"floor_bytes":0},` +
+		`"cover":{"scope":"direction","kind":"balance","ceiling":2000,"initial":1000,"per_mb":100000}},` +
+		`"charges":{"ongoing":[["ongoing"]],"cover":[["cover"],["ongoing"]]},` +
+		`"defaults":{"record":"ongoing","datagram":"ongoing","cover":"cover"}}`
+	// lean is a complete budget with no cover account.
+	lean = `{` + leanBody
+	// noInjection is lean that forbids injected units.
+	noInjection = `{"no_injection":true,` + leanBody
+	leanBody    = `"max_added_delay":2000,"accounts":{"ongoing":{"scope":"direction","kind":"window","window_seconds":10,"extra_bytes_ppm":50000,"floor_bytes":540}},` +
+		`"charges":{"ongoing":[["ongoing"]]},"defaults":{"record":"ongoing"}}`
+	pool = `{"count":2,"dial_after":[1000000,5000000],"dial_jitter":100000,` +
 		`"retire":[{"metric":"age","above":600000000,"jitter":200000}],"probe_interval":15000000,"probe_jitter":250000}`
 )
+
+// coverBudget is a budget whose only account is a cover balance of the
+// given ceiling.
+func coverBudget(ceiling uint64) string {
+	return fmt.Sprintf(`{"max_added_delay":2000,"accounts":{"cover":{"scope":"direction","kind":"balance","ceiling":%d,"initial":%d}},`+
+		`"charges":{"cover":[["cover"]]},"defaults":{"cover":"cover"}}`, ceiling, ceiling)
+}
 
 func bundleJSON(next string) string {
 	n := "null"
 	if next != "" {
 		n = `"` + next + `"`
 	}
-	return fmt.Sprintf(`{"generated_at":"2026-01-01T00:00:00Z","next_change":%s,"session_budget":{"up":%s,"down":{"wire":{"ceiling":0}}},"kinds":{`+
+	return fmt.Sprintf(`{"generated_at":"2026-01-01T00:00:00Z","next_change":%s,"session_budget":{"up":%s,"down":%s},"kinds":{`+
 		`"websocket":[{"machines":%s,"pool":%s}],`+
 		`"quic":[{"machines":%s}],`+
 		`"split":[{}],`+
-		`"default":[{"machines":%s}]}}`, n, session, defA, pool, defB, defB)
+		`"default":[{"machines":%s}]}}`, n, session, lean, defA, pool, defB, defB)
 }
 
 // TestMain fails the run if a goroutine of this package outlives the
