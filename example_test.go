@@ -66,8 +66,8 @@ func ExampleFetcher() {
 		fmt.Println(err)
 		return
 	}
-	cfg := zmux.Config{Shaping: p.Policy(zmux.RoleClient)}
-	fmt.Println(cfg.Shaping.Factory != nil, p.Entry(zmux.CarrierWebSocket) != nil)
+	cfg := zmux.Config{Shaping: zmux.ShapingConfig{Shaper: p.Policy(zmux.RoleClient)}}
+	fmt.Println(cfg.Shaping.Shaper.Factory != nil, p.Entry(zmux.CarrierWebSocket) != nil)
 	// Output:
 	// 2026-01-01
 	// true true
