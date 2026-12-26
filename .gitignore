@@ -1,3 +1,17 @@
 # Local Go workspace; never published.
 go.work
 go.work.sum
+.DS_Store
+.idea/
+.vscode/
+.env
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.*
+*.coverprofile
+profile.cov
