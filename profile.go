@@ -171,7 +171,7 @@ func (p *Profile) Shaper(sp zmux.ShapedPipe) shaping.Shaper {
 // zmux.ShapingPolicy's Factory.
 func (p *Profile) Factory() zmux.ShaperFactory { return p.Shaper }
 
-// Policy returns the local sending policy for zmux.Config.Shaping or
+// Policy returns the local sending policy for zmux.Config.Shaping.Shaper or
 // Conn.SetShaper. Each pipe uses its carrier's Shaper and handshakes use
 // Handshake. The session budget is left to zmux-go: DirectionBudget gives the
 // budget of the direction a role sends (up for RoleClient, down for
